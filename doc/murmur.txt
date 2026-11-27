@@ -1,0 +1,174 @@
+*murmur.txt*    Calmer notifications and a notification centre
+
+==============================================================================
+CONTENTS                                                     *murmur-contents*
+
+  1. Introduction ............................ |murmur|
+  2. Setup ................................... |murmur-setup|
+  3. Layouts and motions ..................... |murmur-layouts|
+  4. Rules ................................... |murmur-rules|
+  5. The centre .............................. |murmur-centre|
+  6. Sending notifications ................... |murmur-notify|
+  7. noice.nvim .............................. |murmur-noice|
+  8. Commands and API ........................ |murmur-api|
+  9. Options ................................. |murmur-options|
+ 10. Highlights .............................. |murmur-highlights|
+
+==============================================================================
+1. INTRODUCTION                                                       *murmur*
+
+murmur replaces |vim.notify()|. Notifications are small and merged, and their
+level decides how loud they are. Every one is kept in a notification centre
+you open when you want it. It needs Neovim 0.10+. Telescope is optional and
+used for the inbox.
+
+==============================================================================
+2. SETUP                                                        *murmur-setup*
+
+>lua
+  require("murmur").setup({ layout = "island", motion = "wipe", centre = "drawer" })
+<
+`setup()` replaces `vim.notify`; `require("murmur").restore()` puts the
+original back. Load it early (lazy.nvim: `lazy = false`, a high `priority`) so
+it catches messages from plugins that start after it.
+
+==============================================================================
+3. LAYOUTS AND MOTIONS                                        *murmur-layouts*
+
+`stack`   One line per message at the top right, at most `stack.max`; older
+          ones fold into a "+N more" line.
+`rail`    One line above the statusline, newest only (errors first).
+          Progress is left to your statusline (see |murmur-api|).
+`ledger`  A column of cards on the right, one per source. A source's new
+          messages update its card.
+`island`  One pill in the middle of the tabline row that grows to fit the
+          message, shrinks back, shows "+N" when more are waiting and fills
+          with progress.
+
+Motions: `slide` (in from the edge), `grow` (the width opens from the
+anchored side), `wipe` (the frame appears and the text is revealed left to
+right) and `none`. Floats move by whole cells, and nothing fades. A float
+can't sit partly off screen, so a box sliding in is a window that widens
+while showing its left part.
+
+==============================================================================
+4. RULES                                                        *murmur-rules*
+
+- Level decides how long a toast stays: error until dismissed, warn 5 s, info
+  3 s, success 2.5 s, debug never shown (centre only). See `levels`.
+- The same source and message within `dedupe` ms (60 s) become one entry with
+  a ×N count, and its timer restarts.
+- While you type in insert mode (`hold_insert`), everything except errors
+  waits and appears when you leave insert.
+- Focus mode (|murmur.set_focus()|) sends everything except errors straight
+  to the centre. They count as unread.
+- A muted source (from the centre, for the session) is never shown.
+- While a centre is open, new messages go into it instead of popping up.
+- LSP progress: one entry per task, updated in place and marked ✓ when done.
+  Tasks shorter than `progress.delay` never show.
+
+==============================================================================
+5. THE CENTRE                                                  *murmur-centre*
+
+`drawer`  A full-height list on the right, split into "new since you looked"
+          and "earlier" (or grouped by source with `g`). The selected entry
+          expands with its detail lines and its action.
+`inbox`   A Telescope picker. Each entry matches "src:<source> lvl:<level>
+          <message>", so `src:git` or `lvl:warn` narrow it. The preview shows
+          the full message, the details, the first and last time and the
+          action. Without Telescope it uses |vim.ui.select()|.
+`log`     A bottom panel. An activity strip covers the last `log.window`
+          seconds, one cell per second: its height is the number of messages
+          (repeats included) and its colour the worst level. Below it is a
+          timestamped table.
+`glance`  A popover above the statusline with one line per source since you
+          last looked. <CR> opens the inbox narrowed to that source.
+
+Keys (drawer, log, glance):
+  j / k      next / previous entry
+  <CR>       run the entry's action (glance: open in the inbox)
+  y          yank the message and details
+  m          mute / unmute the source for this session
+  d          delete the entry
+  f          cycle the level filter: all, errors, warnings, the rest
+  g          group by time / source (drawer)
+  x          clear the history (glance: mark everything read)
+  I / D / L  switch to the inbox / drawer / log
+  q  <Esc>   close (leaving the window closes it too)
+Inbox: <CR> run the action, <C-y> yank, <M-m> mute, <M-d> delete.
+
+==============================================================================
+6. SENDING NOTIFICATIONS                                       *murmur-notify*
+
+`vim.notify(msg, level, opts)` with these optional `opts`:
+  title     the source. Without it, murmur names the calling module
+            ("…/lua/pdfview/viewer.lua" is `pdfview`).
+  detail    a string or a list of lines, shown in the centre
+  action    `{ label = "…", fn = function(entry) end }`, run with <CR> in the
+            centre. Functions aren't saved with the history.
+  timeout   ms, or false to stay until dismissed
+  replace   a record returned by an earlier call (or its id): update in place
+  id        a string id with the same effect
+  key       the dedupe key (default "<source>|<message>")
+  kind      "success" for a ✓
+
+==============================================================================
+7. NOICE.NVIM                                                   *murmur-noice*
+
+murmur ships a noice view backend (`lua/noice/view/backend/murmur.lua`):
+>lua
+  require("noice").setup({
+    notify = { enabled = false },
+    messages = { view = "murmur", view_error = "murmur", view_warn = "murmur" },
+    lsp = { progress = { enabled = false }, message = { view = "murmur" } },
+    views = { murmur = { backend = "murmur" } },
+  })
+<
+`:checkhealth murmur` warns if noice's notify is still on.
+
+==============================================================================
+8. COMMANDS AND API                                               *murmur-api*
+
+:Murmur [sub]                                                        *:Murmur*
+  (none) / toggle [mode]   toggle the default centre
+  drawer|inbox|log|glance  open that centre
+  dismiss                  clear the toasts
+  focus [on|off]           focus mode
+  clear                    clear the history
+  layout {name}            switch the layout for this session
+  motion {name}            switch the motion for this session
+  demo                     a scripted run of every kind of message
+
+require("murmur"):
+  notify(msg, level, opts)                                   *murmur.notify()*
+  open(mode) / close() / toggle(mode)                          *murmur.open()*
+  dismiss()                                                 *murmur.dismiss()*
+  set_focus(on?)                                          *murmur.set_focus()*
+  mute(src, on?)                                               *murmur.mute()*
+  progress(id, { src, title, message?, percentage?, done? }) *murmur.progress()*
+  status()   "◆ 3 new", "⏸ 2" (held), "focus" for a statusline  *murmur.status()*
+  counts()   { unread, held, focus, visible }
+  history()  the entries, newest first by arrival
+
+`User MurmurChanged` fires (coalesced) whenever `status()` may have changed.
+
+==============================================================================
+9. OPTIONS                                                    *murmur-options*
+
+See the defaults in `lua/murmur/config.lua` or the README. The ones that
+change the most: `layout`, `motion`, `centre`, `levels`, `dedupe`,
+`hold_insert`, `island.caps` (Nerd Font half circles; `{ "", "" }` for square
+ends), `progress.delay`, `history.persist`.
+
+==============================================================================
+10. HIGHLIGHTS                                             *murmur-highlights*
+
+All are `default` links. Surfaces: MurmurNormal, MurmurErrorNormal,
+MurmurIsland, MurmurIslandError, MurmurIslandEdge, MurmurCentre, MurmurSel,
+MurmurFlash. Text: MurmurError, MurmurWarn, MurmurInfo, MurmurSuccess,
+MurmurDebug, MurmurSource, MurmurMuted, MurmurFaint, MurmurAccent,
+MurmurTitle, MurmurUnread, MurmurChip, MurmurChipOn, MurmurKey.
+MurmurIslandCap / MurmurIslandErrorCap are derived (fg = the island's bg);
+call `require("murmur.hl").derive()` after setting the island colours.
+
+ vim:tw=78:ts=8:ft=help:norl:
